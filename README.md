@@ -1,70 +1,90 @@
-# Audiotool Tryout Project
+# Audiotool Tools: Mix Apply + Sample Download
 
-This project contains a TypeScript script for interacting with the Audiotool Nexus API. The main functionality is to list and optionally download all samples referenced by an Audiotool online project.
+TypeScript CLI utilities and a Vite React UI for working with Audiotool projects via the Nexus SDK.
 
 ## Features
 
-- **List Samples**: Connects to an Audiotool project and lists all the samples used.
-- **Download Samples**: Optionally downloads the listed samples to a local directory.
-- **Dynamic SDK Loading**: The script can run even if the Audiotool Nexus SDK is not installed, providing a clear message to the user.
-- **Environment Configuration**: Uses a `.env` file to manage sensitive information like personal access tokens and project URLs.
+- **Apply per-track mix**: Sets `postGain` and `pan` on the first 8 mixer channels from environment variables.
+- **List + download samples**: Lists and downloads all samples referenced by a project into `downloads/`.
+- **Robust env handling**: Accepts comma- or whitespace-separated lists, including Chinese punctuation; loads `.env` resiliently.
+- **Frontend UI**: A Vite + React app in `frontend/` for interactive workflows (hackathon prototype).
 
 ## Prerequisites
 
-- Node.js
-- npm
+- Node.js 18+
+- npm (or pnpm/yarn)
 
 ## Setup
 
-1.  **Clone the repository:**
-    ```bash
-    git clone <[repository-url](https://github.com/tiffjai/tryout)>
-    cd audiotooltryout
-    ```
+1. Clone and enter the project directory
+   ```bash
+   git clone https://github.com/tiffjai/tryout.git
+   cd tryout/AudioTools_Dowload_Sample_Write_back_Gain_PAN
+   ```
 
-2.  **Install dependencies:**
-    ```bash
-    npm install
-    ```
+2. Install dependencies (root)
+   ```bash
+   npm install
+   ```
 
-3.  **Install the Audiotool Nexus SDK:**
-    Download the `nexus.tgz` file from the Audiotool developer portal and install it:
-    ```bash
-    npm install ./nexus.tgz
-    ```
+3. Install the Audiotool Nexus SDK
+   Ensure `nexus.tgz` is present in the project root, then:
+   ```bash
+   npm install ./nexus.tgz
+   ```
 
-4.  **Create a `.env` file:**
-    Create a file named `.env` in the root of the project and add the following content:
-    ```
-    AT_PAT=YOUR_PERSONAL_ACCESS_TOKEN
-    AT_PROJECT_URL=https://beta.audiotool.com/studio?project=YOUR_UUID
-    DOWNLOAD_DIR=downloads
-    ```
-    - Replace `YOUR_PERSONAL_ACCESS_TOKEN` with your Audiotool Personal Access Token.
-    - Replace `YOUR_UUID` with the UUID of your Audiotool project.
-    - `DOWNLOAD_DIR` is the directory where the samples will be saved (defaults to `downloads`).
+4. Create `.env` in the project root
+   ```ini
+   # Required
+   AT_PAT=YOUR_PERSONAL_ACCESS_TOKEN
+   AT_PROJECT_URL=https://beta.audiotool.com/studio?project=YOUR_PROJECT_UUID
 
-## Usage
+   # Optional
+   DOWNLOAD_DIR=downloads
+   # 8 values each; accepts commas, spaces, or Chinese punctuation
+   POSTGAINS=0.8,0.9,0.75,0.7,0.8,0.85,0.9,0.8
+   PANS=-0.5,-0.25,0,0.25,0.5,0,-0.33,0.33
 
-To run the script, use the following command:
+   # Advanced: manually specify module id if auto-discovery fails
+   # AT_NEXUS_MODULE=@audiotool/nexus
+   ```
 
+Notes:
+- The script normalizes `POSTGAINS` and `PANS`: it treats spaces/Chinese commas as separators and clamps values to valid ranges (gain: 0.0–1.0, pan: -1.0–1.0). If fewer than 8 values are provided, it pads with sensible defaults.
+
+## Usage (CLI)
+
+Run the TypeScript entry with ts-node:
 ```bash
 npx ts-node src/list-samples.ts
 ```
 
-The script will connect to the specified Audiotool project, list all the samples, and download them to the directory specified in your `.env` file.
+What it does:
+- Connects to the Audiotool project defined by `AT_PROJECT_URL` using `AT_PAT`.
+- Applies `POSTGAINS` and `PANS` to the first 8 mixer channels.
+- Lists all referenced samples and downloads those with available URLs into `DOWNLOAD_DIR` (default `downloads/`).
+
+Output files are saved as `downloads/<sampleId>.wav|flac|mp3` depending on the available URL.
+
+## Frontend UI (optional)
+
+The `frontend/` folder contains a Vite + React app (shadcn/ui based) used during the hackathon. See `frontend/README.md` for commands. Quick start:
+```bash
+cd frontend
+npm install
+npm run dev
+```
 
 ## Project Structure
 
--   `src/list-samples.ts`: The main TypeScript script.
--   `package.json`: Project metadata and dependencies.
--   `tsconfig.json`: TypeScript compiler options.
--   `.env`: Environment variables (you need to create this file).
--   `nexus.tgz`: The Audiotool Nexus SDK package (you need to download this).
+- `src/list-samples.ts`: Main CLI entry; applies mix and downloads samples.
+- `downloads/`: Default output directory for downloaded samples.
+- `nexus.tgz`: Audiotool Nexus SDK tarball (install locally).
+- `frontend/`: Vite + React app for UI experimentation.
+- `.env`: Environment variables (user-provided).
 
-## Dependencies
+## Troubleshooting
 
--   `@audiotool/nexus`: The Audiotool Nexus SDK.
--   `dotenv`: For loading environment variables from a `.env` file.
--   `ts-node`: To run TypeScript files directly.
--   `typescript`: The TypeScript compiler.
+- Missing `AT_PAT` or `AT_PROJECT_URL` will cause an immediate error; set them in `.env`.
+- If the SDK fails to load, ensure `npm install ./nexus.tgz` has run or set `AT_NEXUS_MODULE` to the correct module name.
+- Ensure your token has access to the target project.

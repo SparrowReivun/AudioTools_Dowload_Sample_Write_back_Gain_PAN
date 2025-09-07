@@ -1,16 +1,4 @@
-// src/apply-mix.ts
 
-// --- Polyfill localStorage for Node ---
-const localStorageMock = (() => {
-  let store: { [key: string]: string } = {};
-  return {
-    getItem(key: string) { return store[key] ?? null; },
-    setItem(key: string, value: any) { store[key] = String(value); },
-    removeItem(key: string) { delete store[key]; },
-    clear() { store = {}; },
-  };
-})();
-Object.defineProperty(global, "localStorage", { value: localStorageMock });
 
 import * as fs from "fs";
 import * as path from "path";

@@ -4,7 +4,8 @@ import * as fs from "fs";
 import * as path from "path";
 import * as process from "process";
 import dotenv from "dotenv";
-import { SyncedDocument } from "@audiotool/nexus";
+import type { SyncedDocument, AudiotoolClient } from "@audiotool/nexus";
+import { NexusEntity } from "@audiotool/nexus/document";
 
 ////////////////////////////////////////////////////////////////////////////////
 // 1) Load .env (double insurance: first dotenv, then manual parsing)
@@ -165,9 +166,9 @@ async function loadAudiotoolModule(): Promise<any | null> {
   return null;
 }
 
-async function openSyncedProject(mod: any) {
+async function openSyncedProject(mod: any): Promise<{ client: AudiotoolClient; nexus: SyncedDocument; startStyle: "new" | "old"; }> {
   if (typeof mod.createAudiotoolClient === "function") {
-    const client = await mod.createAudiotoolClient();
+    const client = await mod.createAudiotoolClient({ pat: AT_PAT });
     if (typeof client.setPAT === "function") client.setPAT(AT_PAT);
     const nexus = await client.createSyncedDocument({ mode: "online", project: AT_PROJECT_URL });
     if (typeof nexus.start === "function") await nexus.start();
@@ -186,7 +187,7 @@ async function openSyncedProject(mod: any) {
 ////////////////////////////////////////////////////////////////////////////////
 /** 4) Apply 8 sets of postGain & pan to the first 8 mixer channels */
 ////////////////////////////////////////////////////////////////////////////////
-async function applyMixToFirstEight(nexus: any) {
+async function applyMixToFirstEight(nexus: SyncedDocument) {
   console.log("\n=== APPLYING MIX (first 8 mixer channels) ===");
 
   const mixerChannels = nexus.queryEntities.ofTypes("mixerChannel").get().sort((a: any, b: any) => {
@@ -241,10 +242,120 @@ async function applyMixToFirstEight(nexus: any) {
 ////////////////////////////////////////////////////////////////////////////////
 /** 5) ADDED: List and (optionally) download all samples referenced by the project */
 ////////////////////////////////////////////////////////////////////////////////
-async function listAndMaybeDownloadSamples(client: any, nexus: SyncedDocument) {
+// async function listAndMaybeDownloadSamples(client: AudiotoolClient, nexus: SyncedDocument) {
+//   console.log("\n=== LISTING AND DOWNLOADING SAMPLES ===");
+
+//   // Query all `sample` entities from the project graph
+//   const regions = nexus.queryEntities.ofTypes("audioRegion").get()
+//   regions.forEach((r: NexusEntity<"audioRegion">) => {
+//     console.log("region", r.fields.region.fields.displayName.value)
+//     const sample = nexus.queryEntities.getEntity(r.fields.sample.value.entityId)
+//     console.log("sample", sample.id)
+//   })
+//   throw new Error("stop")
+
+//   const samples = nexus.queryEntities.ofTypes("sample").get();
+//   console.log(`Found ${samples.length} samples in project.`);
+
+//   if (samples.length === 0) {
+//     console.log("No samples found to download.");
+//     return;
+//   }
+//   // Ensure output dir exists
+//   fs.mkdirSync(DOWNLOAD_DIR, { recursive: true });
+
+//   let downloadedCount = 0;
+//   for (const s of samples) {
+//     // `sample` entity has a field `sampleId` we can use with SampleService.GetSample
+//     const sampleId = s?.fields?.sampleId?.value as string;
+//     if (!sampleId) {
+//       console.log("— — —\n(sample without sampleId field — skipping)");
+//       continue;
+//     }
+
+//     try {
+//       const res = await client.api.sampleService.getSample({ name: sampleId });
+
+//       console.log("— — —");
+//       console.log(`sampleId: ${sampleId}`);
+
+//       if (res && res.sample) {
+//         const keys = Object.keys(res.sample);
+//         console.log(`metadata keys: ${keys.join(", ")}`);
+
+//         const url =
+//           (res.sample as any)?.wavUrl ||
+//           (res.sample as any)?.flacUrl ||
+//           (res.sample as any)?.mp3Url;
+
+//         if (url) {
+//           const outExt = (url.includes(".mp3") && "mp3") || (url.includes(".flac") && "flac") || "wav";
+//           const safeSampleId = sampleId.replace(/\//g, "_");
+//           const outPath = path.join(DOWNLOAD_DIR, `${safeSampleId}.${outExt}`);
+
+//           const r = await fetch(url, {
+//             headers: { Authorization: `Bearer ${AT_PAT}` },
+//           });
+
+//           if (!r.ok) {
+//             throw new Error(`HTTP ${r.status}: ${r.statusText}`);
+//           }
+
+//           const buf = Buffer.from(await r.arrayBuffer());
+//           fs.writeFileSync(outPath, buf);
+//           downloadedCount++;
+//           console.log(`✓ Downloaded → ${outPath}`);
+//         } else {
+//           console.log("(no direct download URL found on this sample metadata)");
+//         }
+//       } else {
+//         console.log("(GetSample returned no sample payload)");
+//       }
+//     } catch (error) {
+//       console.error(`✗ Failed to download sample ${sampleId}:`, error);
+//     }
+//   }
+
+//   console.log(`\nSuccessfully downloaded ${downloadedCount}/${samples.length} samples to ${DOWNLOAD_DIR}/`);
+// }
+
+////////////////////////////////////////////////////////////////////////////////
+/** 5) List and (optionally) download all samples referenced by the project */
+////////////////////////////////////////////////////////////////////////////////
+async function listAndMaybeDownloadSamples(client: AudiotoolClient, nexus: SyncedDocument) {
   console.log("\n=== LISTING AND DOWNLOADING SAMPLES ===");
 
-  // Query all `sample` entities from the project graph
+  // 0) 小工具：清理文件名不安全字符
+  const sanitize = (s: string) =>
+    s.replace(/[\/\\?%*:|"<>]/g, "_").replace(/\s+/g, " ").trim();
+
+  // 1) 先从 audioRegion 收集映射： sampleId -> [regionDisplayName...]
+  const regions = nexus.queryEntities.ofTypes("audioRegion").get();
+  const sampleIdToRegionNames = new Map<string, string[]>();
+
+  for (const r of regions) {
+    // region 的显示名：不同模型版本字段路径可能不同，做个兜底
+    const displayName =
+      r?.fields?.region?.fields?.displayName?.value ??
+      r?.fields?.displayName?.value ??
+      "region";
+
+    // region -> sample（实体引用）
+    const sampleRef = r?.fields?.sample?.value;
+    const sampleEntityId: string | undefined = sampleRef?.entityId;
+    if (!sampleEntityId) continue;
+
+    // 实体里取 sampleId（API name）
+    const sampleEntity = nexus.queryEntities.getEntity(sampleEntityId);
+    const sampleId: string | undefined = sampleEntity?.fields?.sampleId?.value;
+    if (!sampleId) continue;
+
+    const list = sampleIdToRegionNames.get(sampleId) ?? [];
+    list.push(String(displayName));
+    sampleIdToRegionNames.set(sampleId, list);
+  }
+
+  // 2) 遍历所有 sample 实体（用于取 sampleId & 下载）
   const samples = nexus.queryEntities.ofTypes("sample").get();
   console.log(`Found ${samples.length} samples in project.`);
 
@@ -252,59 +363,77 @@ async function listAndMaybeDownloadSamples(client: any, nexus: SyncedDocument) {
     console.log("No samples found to download.");
     return;
   }
-  samples[0]. 
-  // Ensure output dir exists
+
+  // 3) 确保输出目录存在
   fs.mkdirSync(DOWNLOAD_DIR, { recursive: true });
 
+  // 4) 已使用的文件名集合（避免重名覆盖）
+  const usedFilenames = new Set<string>();
+  const ensureUnique = (base: string): string => {
+    let name = base;
+    let i = 2;
+    while (usedFilenames.has(name)) {
+      name = `${base} (${i++})`;
+    }
+    usedFilenames.add(name);
+    return name;
+  };
+
   let downloadedCount = 0;
+
   for (const s of samples) {
-    // `sample` entity has a field `sampleId` we can use with SampleService.GetSample
-    const sampleId = s?.fields?.sampleId?.value as string;
+    // API 需要用 sampleId
+    const sampleId = s?.fields?.sampleId?.value as string | undefined;
     if (!sampleId) {
       console.log("— — —\n(sample without sampleId field — skipping)");
       continue;
     }
 
+    // 5) 用 region 的 displayName 当文件名（若找不到，就退回用实体 id）
+    const regionNames = sampleIdToRegionNames.get(sampleId);
+    const preferredName =
+      (regionNames && regionNames.length > 0 ? regionNames[0] : String(s?.id ?? "")) || "sample";
+
+    // 清理 & 去重
+    const baseFileName = ensureUnique(sanitize(preferredName));
+
     try {
       const res = await client.api.sampleService.getSample({ name: sampleId });
 
       console.log("— — —");
-      console.log(`sampleId: ${sampleId}`);
+      console.log(`fetch meta by sampleId: ${sampleId}`);
+      console.log(`save file as region  : ${baseFileName}`);
 
       if (res && res.sample) {
-        const keys = Object.keys(res.sample);
-        console.log(`metadata keys: ${keys.join(", ")}`);
+        const meta: any = res.sample;
+        const url = meta?.wavUrl || meta?.flacUrl || meta?.mp3Url;
 
-        const url =
-          (res.sample as any)?.wavUrl ||
-          (res.sample as any)?.flacUrl ||
-          (res.sample as any)?.mp3Url;
-
-        if (url) {
-          const outExt = (url.includes(".mp3") && "mp3") || (url.includes(".flac") && "flac") || "wav";
-          const safeSampleId = sampleId.replace(/\//g, "_");
-          const outPath = path.join(DOWNLOAD_DIR, `${safeSampleId}.${outExt}`);
-
-          const r = await fetch(url, {
-            headers: { Authorization: `Bearer ${AT_PAT}` },
-          });
-
-          if (!r.ok) {
-            throw new Error(`HTTP ${r.status}: ${r.statusText}`);
-          }
-
-          const buf = Buffer.from(await r.arrayBuffer());
-          fs.writeFileSync(outPath, buf);
-          downloadedCount++;
-          console.log(`✓ Downloaded → ${outPath}`);
-        } else {
+        if (!url) {
           console.log("(no direct download URL found on this sample metadata)");
+          continue;
         }
+
+        const outExt =
+          (url.includes(".mp3") && "mp3") ||
+          (url.includes(".flac") && "flac") ||
+          "wav";
+
+        const outPath = path.join(DOWNLOAD_DIR, `${baseFileName}.${outExt}`);
+
+        const r = await fetch(url, {
+          headers: { Authorization: `Bearer ${AT_PAT}` },
+        });
+        if (!r.ok) throw new Error(`HTTP ${r.status}: ${r.statusText}`);
+
+        const buf = Buffer.from(await r.arrayBuffer());
+        fs.writeFileSync(outPath, buf);
+        downloadedCount++;
+        console.log(`✓ Downloaded → ${outPath}`);
       } else {
         console.log("(GetSample returned no sample payload)");
       }
     } catch (error) {
-      console.error(`✗ Failed to download sample ${sampleId}:`, error);
+      console.error(`✗ Failed to download sample (sampleId=${sampleId}):`, error);
     }
   }
 
